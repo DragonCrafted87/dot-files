@@ -75,8 +75,11 @@ MUST:
 - Start the watch daemon only after a single-output profile is active.
 - Stop the watch daemon before applying `desk` (or any profile not in
   `SINGLE_PROFILES`).
-- On compositor start (`restore`): reapply the saved profile and start
-  watch only if that profile is in `SINGLE_PROFILES`.
+- On compositor start (`restore`): if the saved profile is in
+  `SINGLE_PROFILES`, detect the attached panel and apply that profile.
+  When detection has no identity yet, reapply the saved profile. Start
+  watch only for a single profile. Any other saved profile is reapplied
+  as itself.
 
 MUST NOT:
 
@@ -136,8 +139,11 @@ Applies only when `hosts.d/<host>.conf` defines `SWITCH_PORT` and
    `/sys/class/drm/<SWITCH_DRM>/{status,edid}` (or `card*-<SWITCH_PORT>`
    if `SWITCH_DRM` is unset).
 1. After an inotify event, watch MUST wait until the port has a live
-   mode, then compare a status+EDID fingerprint, then apply only if the
-   detected single profile changed.
+   mode, then compare a status+EDID fingerprint. It MUST apply when the
+   detected single profile differs from the saved one, including when
+   the fingerprint is unchanged. Watch MUST do that same check once
+   before it blocks, so a panel that was already attached is not stuck
+   on the previous profile.
 1. Disconnect / missing EDID MUST NOT flip the saved profile to desk.
 1. Watch MUST exit when the saved profile is no longer in
    `SINGLE_PROFILES`, or when `stop` / `desk` kills the process group.

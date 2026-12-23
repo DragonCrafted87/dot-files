@@ -247,20 +247,38 @@ settle_after_event() {
     return 1
 }
 
+# The HDMI switch can already be on the new panel when a single profile
+# is saved. A later inotify event then has the same EDID hash, and the
+# old gate skipped it, leaving desk audio on the theater.
+sync_attached_profile() {
+    local fp detected
+    is_single_profile "$(current_profile)" || return 0
+    settle_after_event || return 0
+    fp="$(drm_fingerprint)"
+    [[ "$fp" == disconnected:* || "$fp" == missing:* || "$fp" == none ]] && return 0
+    detected="$(detect_single_profile || true)"
+    [[ -n "$detected" ]] || return 0
+    [[ "$detected" == "$(current_profile)" ]] && return 0
+    apply_profile "$detected"
+}
+
 cmd_watch() {
     local last fp detected
     mkdir -p "$STATE_DIR"
     echo $$ >"$WATCH_PID_FILE"
+    sync_attached_profile || true
     last="$(drm_fingerprint)"
     while is_single_profile "$(current_profile)"; do
         wait_drm_event || break
         is_single_profile "$(current_profile)" || break
         settle_after_event || continue
         fp="$(drm_fingerprint)"
-        [[ "$fp" == "$last" ]] && continue
-        last="$fp"
         [[ "$fp" == disconnected:* || "$fp" == missing:* ]] && continue
         detected="$(detect_single_profile || true)"
+        if [[ "$fp" == "$last" && "$detected" == "$(current_profile)" ]]; then
+            continue
+        fi
+        last="$fp"
         [[ -n "$detected" ]] || continue
         [[ "$detected" == "$(current_profile)" ]] && continue
         apply_profile "$detected" || true
@@ -297,10 +315,14 @@ cmd_set() {
 }
 
 cmd_restore() {
-    local profile
+    local profile detected
     profile="$(current_profile)"
     [[ -n "$profile" ]] || profile=desk
     if is_single_profile "$profile"; then
+        detected="$(detect_single_profile || true)"
+        if [[ -n "$detected" ]]; then
+            profile="$detected"
+        fi
         cmd_set "$profile"
     else
         cmd_desk
