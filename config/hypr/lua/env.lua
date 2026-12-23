@@ -20,3 +20,40 @@ hl.env("TERMINAL", "kitty")
 
 hl.env("SAL_USE_VCLPLUGIN", "kf6")
 hl.env("SSH_ASKPASS_REQUIRE", "never")
+
+local function this_host()
+    local fh = io.open("/etc/hostname", "r")
+    if not fh then
+        return ""
+    end
+    local name = fh:read("*l") or ""
+    fh:close()
+    return name
+end
+
+local function drm_card(pci_device)
+    for i = 0, 8 do
+        local fh = io.open("/sys/class/drm/card" .. i .. "/device/device", "r")
+        if fh then
+            local id = (fh:read("*l") or ""):lower()
+            fh:close()
+            if id == pci_device then
+                return "/dev/dri/card" .. i
+            end
+        end
+    end
+    return nil
+end
+
+-- The desktop stays on the 7900 (0x744c). The motherboard GPU is
+-- left out of a new session so it can be passed to a VM.
+-- by-path names contain colons, which AQ_DRM_DEVICES uses as separators.
+-- Aquamarine reads these when the DRM backend starts, after this file.
+if this_host():match("^runewyrm") then
+    local dgpu = drm_card("0x744c")
+    if dgpu then
+        hl.env("AQ_DRM_DEVICES", dgpu)
+    end
+    hl.env("AQ_MGPU_NO_EXPLICIT", "1")
+    hl.env("AQ_FORCE_LINEAR_BLIT", "1")
+end
