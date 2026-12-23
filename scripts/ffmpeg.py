@@ -10,6 +10,7 @@ from ffmpeg_tools.dvd import create_dvd
 from ffmpeg_tools.jellyfin import DEFAULT_JOB_NAME
 from ffmpeg_tools.jellyfin import confirm_and_apply
 from ffmpeg_tools.jellyfin import load_job
+from ffmpeg_tools.jellyfin import pending_encodes
 from ffmpeg_tools.jellyfin import planned_moves
 from ffmpeg_tools.jellyfin import write_template
 from ffmpeg_tools.video_concat import concatenate_videos
@@ -118,8 +119,13 @@ def cmd_jellyfin_init(args):
 
 
 def cmd_jellyfin_sort(args):
+    search_dir = args.search_dir
     job = load_job(args.job or DEFAULT_JOB_NAME)
-    confirm_and_apply(planned_moves(job, args.search_dir))
+    confirm_and_apply(
+        planned_moves(job, search_dir),
+        pending_encodes(job, search_dir),
+        search_dir,
+    )
 
 
 COMMANDS = {

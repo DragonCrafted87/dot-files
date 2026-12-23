@@ -102,7 +102,8 @@ function ffmpeg-audio-convert ()
     _ffmpeg_py audio-convert --search-dir "${1:-.}"
 }
 
-# Write jellyfin.job from mkvs in cropped/ (or cwd). Fill in titles, then sort.
+# Write jellyfin.job from videos in this directory and its folders.
+# encode: crop in that job runs cropdetect + h264/flac before the move.
 #   ffmpeg-jellyfin-init tv
 #   ffmpeg-jellyfin-init movie "Solo Mia (2026) {imdb-tt32306991}"
 function ffmpeg-jellyfin-init ()
