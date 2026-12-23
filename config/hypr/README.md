@@ -245,6 +245,16 @@ Title-specific env lives in `steam-games/<SteamAppId>.conf`. See
 `steam-games/README.md`. After `update-dot-files` the script is already
 at `~/.config/hypr/scripts/` because this whole tree is linked.
 
+SteamVR (250820) uses the same wrapper. `steam-games/250820.conf` sets
+`VR=1`, which forces the X11 Qt plugin for the status window and points
+playback at the Index DisplayPort sink until SteamVR exits.
+
+Wendy Quest (3339970) is NW.js 0.48, not a normal Proton game. Its
+launch option is `scripts/wendy-quest.sh`, which runs the Linux NW.js
+build and pins Pulse to the sink for the saved profile (soundbar on
+desk and workshare, GPU HDMI on theater). The `rmmz-game` window rule
+keeps it tiled.
+
 Swap to theater first (`SUPER+ALT+S` with the ELMO on the switch), then
 launch. The wrap script will see HDMI-only and use the live TV mode.
 

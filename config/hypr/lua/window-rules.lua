@@ -23,6 +23,17 @@ hl.window_rule({
     no_focus = true,
 })
 
+-- NW.js requests fullscreen and a fixed max size (package.json plus
+-- main.js). Suppress both so dwindle can tile and resize the frame.
+hl.window_rule({
+    name = "wendy-quest-tile",
+    match = { class = "^rmmz-game$" },
+    tile = true,
+    fullscreen_state = "0 0",
+    no_max_size = true,
+    suppress_event = "fullscreen maximize",
+})
+
 hl.window_rule({
     name = "guild-wars-span",
     match = { class = "^Gw\\.exe$" },
