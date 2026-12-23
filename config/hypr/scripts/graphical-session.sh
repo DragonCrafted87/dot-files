@@ -133,6 +133,12 @@ cmd_start() {
     # Source install can leave these disabled if the role rebooted before
     # enable-session-units. Start them once the session target is up.
     systemctl --user start hypridle.service hyprpolkitagent.service || true
+    # The desktop portal is often socket-activated before WAYLAND_DISPLAY
+    # is imported. It then never binds ScreenCast, and Discord's share
+    # picker does not open. Start the Hyprland backend, then restart the
+    # frontend so it looks the backend up again.
+    systemctl --user start xdg-desktop-portal-hyprland.service || true
+    systemctl --user restart xdg-desktop-portal.service || true
     if [[ -x "${HOME}/.config/hypr/scripts/idle-display-watch.sh" ]]; then
         "${HOME}/.config/hypr/scripts/idle-display-watch.sh" ensure || true
     fi
