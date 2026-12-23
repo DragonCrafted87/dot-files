@@ -110,7 +110,10 @@ Theater and workshare share `HDMI-A-1`. `SUPER+ALT+S` runs `single`,
 which reads the panel currently on that port, picks theater (ELMO) or
 workshare (AOC), and daemonizes `display-switch.sh watch`. That watcher
 blocks on `inotifywait` for `/sys/class/drm/card0-HDMI-A-1/{status,edid}`
-and re-selects the profile when the HDMI switch changes the panel.
+and re-selects the profile when the HDMI switch changes the panel. It
+also checks once at start. Login restore does the same detect, so a
+panel swapped while the session was down is not left on the previous
+profile's sink.
 `SUPER+ALT+D` (desk) kills the watcher. It is not an `exec-once` loop.
 
 Desk still uses its own bind because that is the triple-head layout, not
