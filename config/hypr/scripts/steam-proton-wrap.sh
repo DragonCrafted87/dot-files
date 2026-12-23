@@ -36,18 +36,294 @@ current_profile() {
     fi
 }
 
+default_sink_name() {
+    command -v pactl >/dev/null 2>&1 || return 0
+    pactl get-default-sink 2>/dev/null || true
+}
+
 restore_profile_audio() {
-    [[ "${GAME_AUDIO:-}" == "stereo" ]] || return 0
+    [[ "${GAME_AUDIO_APPLIED:-0}" == "1" ]] || return 0
     [[ -x "$AUDIO_SH" ]] || return 0
+    GAME_AUDIO_APPLIED=0
     "$AUDIO_SH" restore "$(current_profile)" >/dev/null 2>&1 || true
-    wrap_log "audio restored $(current_profile)"
+    wrap_log "audio restored $(current_profile) sink=$(default_sink_name)"
 }
 
 apply_game_audio() {
+    local sink
     [[ "${GAME_AUDIO:-}" == "stereo" ]] || return 0
     [[ -x "$AUDIO_SH" ]] || return 0
-    wrap_log "audio stereo for game"
+    sink="$(default_sink_name)"
+    if [[ "$sink" != *surround* ]]; then
+        wrap_log "audio left on ${sink:-unknown}; not surround"
+        return 0
+    fi
+    wrap_log "audio stereo for game; was ${sink}"
     "$AUDIO_SH" stereo || true
+    GAME_AUDIO_APPLIED=1
+}
+
+# Index speakers are the Navi DisplayPort port whose EDID name is
+# "Index HMD" (output:hdmi-stereo on this 7900). The USB radio is mic-only.
+index_hmd_route() {
+    command -v pactl >/dev/null 2>&1 || return 1
+    pactl list cards 2>/dev/null | python3 -c '
+import sys
+text = sys.stdin.read().split("Card #")
+for card in text:
+    if "Index HMD" not in card:
+        continue
+    name = ""
+    active = ""
+    lines = card.splitlines()
+    for line in lines:
+        s = line.strip()
+        if s.startswith("Name:"):
+            name = s.split(None, 1)[1]
+        elif s.startswith("Active Profile:"):
+            active = s.split(":", 1)[1].strip()
+    profile = ""
+    for i, line in enumerate(lines):
+        if "Index HMD" not in line:
+            continue
+        for nxt in lines[i:i + 12]:
+            if "Part of profile(s):" not in nxt:
+                continue
+            parts = [p.strip() for p in nxt.split(":", 1)[1].split(",") if p.strip()]
+            for p in parts:
+                if p.startswith("output:") and "stereo" in p and "surround" not in p:
+                    profile = p
+                    break
+            if not profile and parts:
+                profile = parts[0]
+            break
+        if profile:
+            break
+    if name and profile:
+        print(name)
+        print(profile)
+        print(active)
+        raise SystemExit(0)
+raise SystemExit(1)
+'
+}
+
+move_streams_to() {
+    local sink="$1" id
+    pactl list short sink-inputs 2>/dev/null | awk '{print $1}' | while read -r id; do
+        [[ -n "$id" ]] || continue
+        pactl move-sink-input "$id" "$sink" >/dev/null 2>&1 || true
+    done
+}
+
+pin_index_gpu() {
+    local launcher="${HOME}/.local/share/Steam/steamapps/common/SteamVR/bin/linux64/vrcompositor-launcher.sh"
+    [[ -f "$launcher" ]] || return 0
+    if grep -q 'MESA_VK_DEVICE_SELECT=1002:744c' "$launcher"; then
+        return 0
+    fi
+    python3 - "$launcher" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+needle = "export SDL_VIDEODRIVER=x11\n"
+insert = (
+    needle
+    + "\n# Motherboard GPU is the boot VGA when its monitor is plugged in for UEFI.\n"
+    + "# This compositor is launched beside Steam and would bind the Index to that GPU.\n"
+    + "export MESA_VK_DEVICE_SELECT=1002:744c\n"
+)
+if needle not in text:
+    raise SystemExit(0)
+path.write_text(text.replace(needle, insert, 1))
+PY
+    wrap_log "vr pinned 7900 in vrcompositor-launcher.sh"
+}
+
+apply_vr_env() {
+    [[ "${VR:-0}" == "1" ]] || return 0
+    # vrmonitor is Qt and this session sets QT_QPA_PLATFORM=wayland.
+    # SteamVR ships only the xcb platform plugin.
+    export QT_QPA_PLATFORM=xcb
+    unset QT_QPA_PLATFORMTHEME || true
+    # vrcompositor is started beside the Steam client, so this export does
+    # not reach it. pin_index_gpu writes the same pin into its launcher.
+    # A SteamVR update removes that line; the next VR launch puts it back.
+    export MESA_VK_DEVICE_SELECT=1002:744c
+    pin_index_gpu
+    wrap_log "vr qt platform=xcb vulkan=1002:744c"
+}
+
+# ELD index N on this HDA card is the Nth playback PCM (3, 7, 8, 9 on the 7900).
+navi_index_pcm() {
+    local card="$1"
+    python3 - "$card" <<'PY'
+import pathlib, sys
+root = pathlib.Path(f"/proc/asound/card{sys.argv[1]}")
+elds = sorted(root.glob("eld#*"))
+pcms = sorted(int(p.name[3:-1]) for p in root.glob("pcm*p") if p.name[3:-1].isdigit())
+if len(pcms) < len(elds):
+    raise SystemExit(1)
+for eld, dev in zip(elds, pcms):
+    present = False
+    name = ""
+    for line in eld.read_text(errors="replace").splitlines():
+        if line.startswith("monitor_present") and line.split()[-1:] == ["1"]:
+            present = True
+        elif line.startswith("monitor_name"):
+            parts = line.split(None, 1)
+            name = parts[1] if len(parts) > 1 else ""
+    if present and "Index HMD" in name:
+        print(dev)
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+theater_sink_name() {
+    local file="${SCRIPT_DIR}/../conf.d/audio.d/${HOST}-theater.conf" match
+    [[ -f "$file" ]] || return 1
+    match="$(awk -F= '/^SINK_MATCH=/ {print $2; exit}' "$file")"
+    [[ -n "$match" ]] || return 1
+    pactl list short sinks 2>/dev/null | awk -v m="$match" 'index($2, m) {print $2; exit}'
+}
+
+navi_card_of_sink() {
+    local sink="$1"
+    pactl list sinks 2>/dev/null | awk -v sink="$sink" '
+        $1 == "Name:" && $2 == sink {hit=1}
+        hit && $1 == "alsa.card" {gsub(/"/, "", $3); print $3; exit}
+    '
+}
+
+vr_theater_watch() {
+    local card="$1" state="$2" dev="" sink="" alsa_mod="" combine="" tries=0
+    mkdir -p "$state"
+    while ((tries < 90)); do
+        dev="$(navi_index_pcm "$card" 2>/dev/null || true)"
+        [[ -n "$dev" ]] && break
+        sleep 1
+        tries=$((tries + 1))
+    done
+    if [[ -z "$dev" ]]; then
+        wrap_log "vr theater: Index ELD did not appear"
+        return 0
+    fi
+    sink="$(theater_sink_name || true)"
+    if [[ -z "$sink" ]]; then
+        wrap_log "vr theater: HDMI sink missing"
+        return 0
+    fi
+    alsa_mod="$(pactl load-module module-alsa-sink device="hw:${card},${dev}" sink_name=index_hmd_vr channels=2 rate=48000 2>/dev/null || true)"
+    if [[ -z "$alsa_mod" ]]; then
+        wrap_log "vr theater: failed to open hw:${card},${dev}"
+        return 0
+    fi
+    printf '%s\n' "$alsa_mod" >"${state}/alsa"
+    combine="$(pactl load-module module-combine-sink sink_name=vr_theater slaves="${sink},index_hmd_vr" remix=true channels=8 channel_map=front-left,front-right,rear-left,rear-right,front-center,lfe,side-left,side-right 2>/dev/null || true)"
+    if [[ -z "$combine" ]]; then
+        wrap_log "vr theater: combine failed"
+        return 0
+    fi
+    printf '%s\n' "$combine" >"${state}/combine"
+    pactl set-default-sink vr_theater >/dev/null 2>&1 || true
+    move_streams_to vr_theater
+    wrap_log "vr theater audio hw:${card},${dev} + ${sink}"
+}
+
+apply_vr_theater_audio() {
+    local sink card state
+    command -v pactl >/dev/null 2>&1 || return 0
+    sink="$(theater_sink_name || true)"
+    if [[ -z "$sink" ]]; then
+        wrap_log "vr theater: no HDMI sink; left on $(default_sink_name)"
+        return 0
+    fi
+    card="$(navi_card_of_sink "$sink" || true)"
+    if [[ -z "$card" ]]; then
+        wrap_log "vr theater: no ALSA card for ${sink}"
+        return 0
+    fi
+    state="${STATE_DIR}/vr-audio-$$"
+    rm -rf "$state"
+    mkdir -p "$state"
+    VR_AUDIO_STATE="$state"
+    VR_AUDIO_APPLIED=1
+    vr_theater_watch "$card" "$state" &
+    VR_AUDIO_WATCH_PID=$!
+    wrap_log "vr theater: waiting for Index ELD on card ${card}"
+}
+
+apply_vr_audio() {
+    local route card profile saved sink tries=0
+    [[ "${VR:-0}" == "1" ]] || return 0
+    command -v pactl >/dev/null 2>&1 || return 0
+    # Theater and the Index are different rooms on one GPU. Keep the HDMI
+    # 7.1 sink and open the headset PCM beside it once its ELD appears.
+    if [[ "$(current_profile)" == "theater" ]]; then
+        apply_vr_theater_audio
+        return 0
+    fi
+    route="$(index_hmd_route || true)"
+    if [[ -z "$route" ]]; then
+        wrap_log "vr audio: Index HMD port not found; left on $(default_sink_name)"
+        return 0
+    fi
+    card="$(echo "$route" | awk 'NR==1')"
+    profile="$(echo "$route" | awk 'NR==2')"
+    saved="$(echo "$route" | awk 'NR==3')"
+    VR_AUDIO_CARD="$card"
+    VR_AUDIO_PROFILE_SAVED="$saved"
+    if [[ "$saved" != "$profile" ]]; then
+        pactl set-card-profile "$card" "$profile" >/dev/null 2>&1 || {
+            wrap_log "vr audio: failed to set ${card} ${profile}"
+            return 0
+        }
+    fi
+    while ((tries < 8)); do
+        sink="$(pactl list short sinks 2>/dev/null | awk -v p="${profile#output:}" 'index($2, p) {print $2; exit}')"
+        [[ -n "$sink" ]] && break
+        sleep 0.25
+        tries=$((tries + 1))
+    done
+    if [[ -z "$sink" ]]; then
+        wrap_log "vr audio: no sink after ${profile}; restoring ${saved}"
+        [[ -n "$saved" ]] && pactl set-card-profile "$card" "$saved" >/dev/null 2>&1 || true
+        return 0
+    fi
+    pactl set-default-sink "$sink" >/dev/null 2>&1 || true
+    move_streams_to "$sink"
+    VR_AUDIO_APPLIED=1
+    wrap_log "vr audio ${sink} (card was ${saved:-unchanged})"
+}
+
+restore_vr_audio() {
+    local id
+    [[ "${VR_AUDIO_APPLIED:-0}" == "1" ]] || return 0
+    VR_AUDIO_APPLIED=0
+    if [[ -n "${VR_AUDIO_WATCH_PID:-}" ]]; then
+        kill "${VR_AUDIO_WATCH_PID}" >/dev/null 2>&1 || true
+        wait "${VR_AUDIO_WATCH_PID}" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "${VR_AUDIO_STATE:-}" && -d "${VR_AUDIO_STATE}" ]]; then
+        for id in combine alsa; do
+            [[ -f "${VR_AUDIO_STATE}/${id}" ]] || continue
+            pactl unload-module "$(tr -d '[:space:]' <"${VR_AUDIO_STATE}/${id}")" >/dev/null 2>&1 || true
+        done
+        rm -rf "${VR_AUDIO_STATE}"
+    fi
+    if [[ -n "${VR_AUDIO_CARD:-}" && -n "${VR_AUDIO_PROFILE_SAVED:-}" ]]; then
+        pactl set-card-profile "$VR_AUDIO_CARD" "$VR_AUDIO_PROFILE_SAVED" >/dev/null 2>&1 || true
+    fi
+    if [[ -x "$AUDIO_SH" ]]; then
+        "$AUDIO_SH" restore "$(current_profile)" >/dev/null 2>&1 || true
+    fi
+    wrap_log "vr audio restored $(current_profile) sink=$(default_sink_name)"
+}
+
+restore_wrap_session() {
+    restore_vr_audio
+    restore_profile_audio
 }
 
 profile_conf() {
@@ -303,6 +579,7 @@ cmd_status() {
     printf 'game output:     %s\n' "${mon:-unresolved}"
     printf 'gamescope:       %s\n' "${GAMESCOPE:-0}"
     printf 'game audio:      %s\n' "${GAME_AUDIO:-default}"
+    printf 'vr session:      %s\n' "${VR:-0}"
     if [[ -n "$mon" ]] && size="$(resolve_size "$mon" || true)" && [[ -n "$size" ]]; then
         w="${size%% *}"
         h="${size#* }"
@@ -349,7 +626,7 @@ apply_proton_env() {
     if [[ "${INJECT_SIZE:-0}" == "1" && -n "$WRAP_W" && -n "$WRAP_H" ]]; then
         WRAP_EXTRA_ARGS+=("-w" "$WRAP_W" "-h" "$WRAP_H")
     fi
-    wrap_log "profile=${profile:-none} output=${mon:-none} size=${WRAP_W:-?}x${WRAP_H:-?} app=$(app_id || echo none) wayland=${PROTON_ENABLE_WAYLAND:-} gamescope=${GAMESCOPE:-0} audio=${GAME_AUDIO:-default}"
+    wrap_log "profile=${profile:-none} output=${mon:-none} size=${WRAP_W:-?}x${WRAP_H:-?} app=$(app_id || echo none) wayland=${PROTON_ENABLE_WAYLAND:-} gamescope=${GAMESCOPE:-0} audio=${GAME_AUDIO:-default} vr=${VR:-0}"
 }
 
 usage() { echo "Usage: steam-proton-wrap.sh [status|help] [command...]"; }
@@ -360,6 +637,8 @@ main() {
     WRAP_MON=""
     WRAP_W=""
     WRAP_H=""
+    GAME_AUDIO_APPLIED=0
+    VR_AUDIO_APPLIED=0
 
     case "$cmd" in
         status) load_game_overlay; cmd_status; return 0 ;;
@@ -367,6 +646,7 @@ main() {
     esac
 
     load_game_overlay
+    apply_vr_env
     apply_proton_env
 
     if [[ -n "${EXTRA_ARGS:-}" ]]; then
@@ -380,7 +660,8 @@ main() {
     fi
 
     apply_game_audio
-    trap restore_profile_audio EXIT
+    apply_vr_audio
+    trap restore_wrap_session EXIT
 
     if [[ "${GAMESCOPE:-0}" == "1" ]] && command -v gamescope >/dev/null 2>&1 && [[ -n "$WRAP_MON" && -n "$WRAP_W" && -n "$WRAP_H" ]]; then
         wrap_log "run gamescope -O ${WRAP_MON} ${WRAP_W}x${WRAP_H}: $*"
@@ -390,7 +671,7 @@ main() {
         "$@" "${WRAP_EXTRA_ARGS[@]}" || rc=$?
     fi
 
-    restore_profile_audio
+    restore_wrap_session
     trap - EXIT
     exit "$rc"
 }
