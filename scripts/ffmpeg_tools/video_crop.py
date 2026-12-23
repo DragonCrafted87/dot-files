@@ -3,6 +3,7 @@
 from glob import glob
 from os import makedirs
 from os import rename
+from os.path import dirname
 from subprocess import CalledProcessError
 
 from .pool import encoding_executor
@@ -32,8 +33,8 @@ def video_crop_encode(input_filename, output_filename):
         types = stream_types(probe_media(input_filename))
         crop_value = detect_crop(input_filename)
 
-        makedirs("cropped", exist_ok=True)
-        makedirs("original", exist_ok=True)
+        output_path = f"cropped/{output_filename}"
+        makedirs(dirname(output_path), exist_ok=True)
 
         print(f"Encoding: {input_filename}")
         args = ["ffmpeg", "-v", "quiet", "-i", input_filename]
@@ -63,11 +64,13 @@ def video_crop_encode(input_filename, output_filename):
         if types:
             raise RuntimeError(f"unhandled streams: {types}")
 
-        args.extend([f"cropped/{output_filename}", "-y"])
+        args.extend([output_path, "-y"])
         run_process(args)
 
         print(f"Finalizing: {input_filename}")
-        rename(input_filename, f"original/{input_filename}")
+        archive_path = f"original/{input_filename}"
+        makedirs(dirname(archive_path), exist_ok=True)
+        rename(input_filename, archive_path)
         return output_filename
     except (CalledProcessError, OSError, RuntimeError, KeyError, ValueError) as exc:
         print(f"{input_filename} generated an exception: {exc}")

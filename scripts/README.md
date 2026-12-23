@@ -17,11 +17,16 @@ The bash functions are wrappers; `ffmpeg.py --help` and the comments
 above each function in `bashrc.d/ffmpeg.bashrc` have examples.
 
 Jellyfin sorting uses a `jellyfin.job` text file next to the rip. Init
-lists sources. The library tag is `Title (YEAR) {tvdb-…|tmdb-…|imdb-tt…}`,
+lists videos in the working directory and in its folders. `encode: crop`
+in that job runs the standard cropdetect encode before the move.
+`encode: none` leaves each source where it is. The library tag is
+`Title (YEAR) {tvdb-…|tmdb-…|imdb-tt…}`,
 either as `title:` or as `title:` / `year:` / `id:`. That tag is the
 folder and the front of each episode or feature filename. A TV line
 with an empty source (`| Episode Title`) keeps the episode number and
-skips the file. `ffmpeg-jellyfin-sort` prints the moves and asks before
+skips the file. A DVD title that joined two episodes takes a count
+(`SOURCE | First & Second | 2`) and is named `s01e01-e02`. The next
+line starts after that span. `ffmpeg-jellyfin-sort` prints the moves and asks before
 moving. Override the library root with `JELLYFIN_MEDIA_ROOT` (default
 `/home/dragon/network/storage/Media`).
 
