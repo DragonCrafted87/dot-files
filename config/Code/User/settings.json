@@ -540,4 +540,5 @@
         "editor.wordWrapColumn": 110,
         "diffEditor.ignoreTrimWhitespace": false,
     },
+    "diffEditor.renderSideBySide": false,
 }
